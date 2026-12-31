@@ -1,0 +1,13 @@
+.env
+data/
+*.csv
+*.csv.gz
+*.parquet
+*.enc
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
