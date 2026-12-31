@@ -335,6 +335,8 @@ class AngelHistoryClient:
             if not raw_sym.endswith("-EQ") or not tok:
                 continue
             sym = raw_sym[:-3].strip().upper()
+            if "NSETEST" in sym:
+                continue
             if _SYM_RE.fullmatch(sym):
                 equities[sym] = tok
         return dict(sorted(equities.items()))
@@ -665,6 +667,10 @@ def main() -> int:
                     else:
                         ckpt.mark(sym, tf, s_key, e_key, "empty", 0)
                         empty += 1
+                        log.info(
+                            "[%s %d/%d] %s %s..%s -> 0 rows (empty)",
+                            tf, idx, len(ordered_syms), sym, s_key, e_key,
+                        )
             if _stop_requested:
                 break
     finally:
