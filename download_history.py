@@ -510,6 +510,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--min-gap", type=float, default=2.2, help="Minimum seconds between API calls (default: 2.2).")
     p.add_argument("--retries", type=int, default=4, help="Max retries per rate-limited/failed request (default: 4).")
     p.add_argument("--force", action="store_true", help="Re-download chunks even if checkpoint says ok/empty.")
+    p.add_argument("--login-only", action="store_true", help="Authenticate and save encrypted session cache, then exit.")
     p.add_argument("--dry-run", action="store_true", help="Print the download plan and ETA without calling Angel One.")
     return p
 
@@ -562,6 +563,9 @@ def main() -> int:
         equities = client.load_nse_equities()
     else:
         client.login()
+        if args.login_only:
+            log.info("Login complete; exiting (--login-only).")
+            return 0
         equities = client.load_nse_equities()
 
     # Build ordered symbol list (priority watchlist first, then remaining NSE -EQ alphabetically).

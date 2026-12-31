@@ -4,15 +4,31 @@ Standalone, resumable Angel One SmartAPI downloader that fetches **NSE cash equi
 
 Downloads in priority order: **`15m` → `5m` → `1m` → `3m` → `10m`**.
 
-## Setup
+## Setup (no venv — GCP VM / Linux)
 ```bash
 cd nse-history-downloader
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
+pip3 install --user --break-system-packages -r requirements.txt
 cp .env.example .env && chmod 600 .env
 ```
-Fill in `.env` (or pass `--env-file /path/to/intradaystocks/.env` to reuse an existing `.env` without copying credentials). Never commit `.env` or `data/`.
+*(Or on Debian/Ubuntu, install system packages `sudo apt-get install -y python3-requests python3-dotenv python3-cryptography python3-pyotp` instead of `pip3`.)*
+
+Fill in `.env` (or pass `--env-file ~/intradaystocks/.env` to reuse an existing `.env` without copying credentials). Never commit `.env` or `data/`.
+
+## Background run (survives SSH disconnect)
+Since a detached background process cannot prompt for TOTP, pick one:
+- Set `ANGEL_TOTP_SECRET` in `.env` (recommended for overnight runs), **or**
+- Set `SESSION_CACHE_KEY` in `.env` and run once interactively: `python3 download_history.py --env-file ~/intradaystocks/.env --login-only`
+
+Then launch detached in the background:
+```bash
+chmod +x run_bg.sh
+bash run_bg.sh --env-file ~/intradaystocks/.env --priority-file ~/intradaystocks/watchlist.txt --intervals 15m,5m,1m
+```
+Monitor or stop cleanly anytime:
+```bash
+tail -f data/downloader.log
+kill "$(cat data/downloader.pid)"   # saves checkpoint cleanly; re-run run_bg.sh to resume
+```
 
 ## Usage
 
