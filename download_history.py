@@ -229,17 +229,23 @@ class AngelHistoryClient:
                     log.warning("Non-JSON response on %s (HTTP %s)", path, r.status_code)
                     return {"status": False, "message": "Unexpected broker response", "errorcode": str(r.status_code)}
 
-                code = str(data.get("errorcode") or "")
+                code = str(data.get("errorcode") or data.get("errorCode") or "")
                 msg = str(data.get("message") or "")
-                if r.status_code == 429 or code == "AB1021" or "access rate" in msg.lower():
+                msg_l = msg.lower()
+                if r.status_code == 429 or code == "AB1021" or "access rate" in msg_l:
                     gap = self._on_rate_limit(throttle)
                     backoff = 3.0 * (attempt + 1) + random.uniform(0.2, 0.8)
                     log.warning("Rate limited on %s (%s); gap=%.1fs retry %d/%d", path, code or r.status_code, gap, attempt + 1, self._retries)
                     time.sleep(backoff)
                     continue
 
-                if auth and code in ("AG8001", "AG8002", "AG8003", "AB1010", "AB8050", "AB8051"):
-                    log.info("Session expired (%s); attempting refresh/login", code)
+                is_auth_err = (
+                    r.status_code == 401
+                    or code in ("AG8001", "AG8002", "AG8003", "AB1010", "AB8050", "AB8051")
+                    or any(k in msg_l for k in ("invalid token", "token expired", "session expired", "unauthorized", "jwt"))
+                )
+                if auth and is_auth_err:
+                    log.info("Session expired (%s); attempting refresh/login", code or r.status_code)
                     if self._refresh_session():
                         headers["Authorization"] = f"Bearer {self.jwt}"
                         continue
@@ -355,7 +361,10 @@ class AngelHistoryClient:
             throttle=True,
         )
         if not data.get("status"):
-            raise BrokerError(f"getCandleData failed ({data.get('errorcode') or 'unknown'})")
+            code = str(data.get("errorcode") or data.get("errorCode") or "unknown")
+            msg = " ".join(str(data.get("message") or "").split())[:100]
+            detail = f"{code}: {msg}" if msg else code
+            raise BrokerError(f"getCandleData failed ({detail})")
         rows = data.get("data") or []
         if not isinstance(rows, list):
             raise BrokerError("getCandleData returned unexpected data format")
@@ -628,7 +637,9 @@ def main() -> int:
         return 0
 
     ckpt = CheckpointDB(data_dir / "checkpoint.sqlite")
-    fetched = skipped = errors = empty = 0
+    fetched = skipped = errors = empty = consecutive_errors = 0
+    max_consecutive_errors = 10
+    aborted = False
     started = time.time()
 
     try:
@@ -636,12 +647,12 @@ def main() -> int:
             log.info("=== Starting timeframe %s (%s) across %d equities ===", tf, api_name, len(ordered_syms))
             tf_dir = data_dir / "candles" / tf
             for idx, sym in enumerate(ordered_syms, start=1):
-                if _stop_requested:
+                if _stop_requested or aborted:
                     break
                 tok = equities[sym]
                 out_file = tf_dir / f"{sym}.csv.gz"
                 for c_start, c_end in chunks:
-                    if _stop_requested:
+                    if _stop_requested or aborted:
                         break
                     s_key, e_key = c_start.isoformat(), c_end.isoformat()
                     if not args.force and ckpt.is_done(sym, tf, s_key, e_key):
@@ -653,9 +664,18 @@ def main() -> int:
                         rows = client.fetch_candles(tok, api_name, dt_start, dt_end)
                     except BrokerError as e:
                         errors += 1
+                        consecutive_errors += 1
                         ckpt.mark(sym, tf, s_key, e_key, "error", 0)
                         log.warning("[%s %d/%d] %s %s..%s failed: %s", tf, idx, len(ordered_syms), sym, s_key, e_key, e)
+                        if consecutive_errors >= max_consecutive_errors:
+                            log.error(
+                                "Stopping after %d consecutive errors to avoid flooding Angel One; re-login and resume with --end-date %s",
+                                consecutive_errors, end_day,
+                            )
+                            aborted = True
+                            break
                         continue
+                    consecutive_errors = 0
                     if rows:
                         total_rows = _merge_write_csv_gz(out_file, rows)
                         ckpt.mark(sym, tf, s_key, e_key, "ok", len(rows))
@@ -671,7 +691,7 @@ def main() -> int:
                             "[%s %d/%d] %s %s..%s -> 0 rows (empty)",
                             tf, idx, len(ordered_syms), sym, s_key, e_key,
                         )
-            if _stop_requested:
+            if _stop_requested or aborted:
                 break
     finally:
         ckpt.close()
@@ -680,7 +700,9 @@ def main() -> int:
             "Done in %.1fs | fetched=%d skipped=%d empty=%d errors=%d | output=%s",
             elapsed, fetched, skipped, empty, errors, data_dir / "candles",
         )
-    return 130 if _stop_requested else 0
+    if _stop_requested:
+        return 130
+    return 1 if aborted else 0
 
 
 if __name__ == "__main__":
